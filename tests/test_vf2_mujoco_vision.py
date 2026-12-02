@@ -262,3 +262,21 @@ def test_vf3_split_actor_zero_leg_leakage_and_torchscript():
         assert torch.equal(y_a[:, list(VF3_LEG_ACTION_INDICES)], y_b[:, list(VF3_LEG_ACTION_INDICES)])
         assert torch.equal(j_a[:, list(VF3_LEG_ACTION_INDICES)], j_b[:, list(VF3_LEG_ACTION_INDICES)])
         assert (y_a[:, list(VF3_ARM_ACTION_INDICES)] - y_b[:, list(VF3_ARM_ACTION_INDICES)]).abs().max().item() > 1e-3
+
+    # Also validate real archived VF3 TrackStop checkpoint if present.
+    stop_ckpt_path = Path('/home/dong/b2_z1_VD2/releases/vf3_split_track_stop_current/model_750.pt')
+    if stop_ckpt_path.is_file():
+        stop_ckpt = torch.load(stop_ckpt_path, map_location='cpu', weights_only=False)
+        stop_agent = checked.load_yaml(stop_ckpt_path.parent / 'params/agent.yaml')
+        stop_env = checked.load_yaml(stop_ckpt_path.parent / 'params/env.yaml')
+        stop_info = validate_vf2_checkpoint(stop_ckpt, stop_agent, stop_env)
+        assert stop_info['series'] == 'VF3' and stop_info['stage_key'] == 'track_stop'
+        stop_actor = load_vf2_actor(stop_ckpt)
+        obs_c = torch.randn(4, VF2_OBS_DIM, dtype=torch.float32)
+        obs_d = obs_c.clone()
+        obs_d[:, 3:11] += 4.0
+        with torch.inference_mode():
+            assert torch.equal(
+                stop_actor(obs_c)[:, list(VF3_LEG_ACTION_INDICES)],
+                stop_actor(obs_d)[:, list(VF3_LEG_ACTION_INDICES)],
+            )

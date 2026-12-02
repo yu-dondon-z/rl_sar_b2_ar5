@@ -180,6 +180,15 @@ class VE1Lifecycle:
         self._brake_last_rim: float | None = None
         self._brake_plane_fn = None
 
+        # Low-pass filtered common-mode standing sway damper (uses leg encoders only;
+        # suppresses the ~0.77 Hz 80 kg rigid-body fore-aft/lateral rocking after stop).
+        leg_names = [VE1_ACTOR_JOINT_NAMES[i] for i in VE1_LEG_IDX]
+        self._hip_loc = np.array([i for i, n in enumerate(leg_names) if 'hip' in n], dtype=int)
+        self._thigh_loc = np.array([i for i, n in enumerate(leg_names) if 'thigh' in n], dtype=int)
+        self._calf_loc = np.array([i for i, n in enumerate(leg_names) if 'calf' in n], dtype=int)
+        self._sway_qd_lpf = np.zeros(3, dtype=np.float64)
+        self._stand_sway_damping = False
+
     def _hold_arm_gravity(self, sensor: dict, weight: float) -> None:
         """Static inverse-dynamics gravity offset from encoders + IMU gravity only (no world pose)."""
         if weight <= 0.0:
@@ -231,8 +240,18 @@ class VE1Lifecycle:
                 sensor = self.adapter.read_proprioception(self.d)
                 self._hold_arm_gravity(sensor, arm_grav_weight)
                 legs = VE1_LEG_IDX
+                qd_l = sensor['qd'][legs]
+                tau_legs = self.kp[legs] * (target[legs] - sensor['q'][legs]) - self.kd[legs] * qd_l
+                if self._stand_sway_damping:
+                    alpha = float(self.m.opt.timestep) / 0.045
+                    self._sway_qd_lpf[0] += alpha * (float(np.mean(qd_l[self._thigh_loc])) - self._sway_qd_lpf[0])
+                    self._sway_qd_lpf[1] += alpha * (float(np.mean(qd_l[self._calf_loc])) - self._sway_qd_lpf[1])
+                    self._sway_qd_lpf[2] += alpha * (float(np.mean(qd_l[self._hip_loc])) - self._sway_qd_lpf[2])
+                    tau_legs[self._thigh_loc] -= 100.0 * self._sway_qd_lpf[0]
+                    tau_legs[self._calf_loc] -= 50.0 * self._sway_qd_lpf[1]
+                    tau_legs[self._hip_loc] -= 40.0 * self._sway_qd_lpf[2]
                 tau_legs = np.clip(
-                    self.kp[legs] * (target[legs] - sensor['q'][legs]) - self.kd[legs] * sensor['qd'][legs],
+                    tau_legs,
                     -self.adapter.effort_limit19[legs],
                     self.adapter.effort_limit19[legs],
                 )
@@ -528,36 +547,65 @@ class VE1Lifecycle:
         *,
         brake_plane_fn=None,
         sample_motion_fn=None,
+        rl_arm_brake: bool = False,
+        brake_lift_z_m: float = 0.040,
     ) -> None:
-        """Execute braking + vertical rod lift -> return_stand -> stow arm -> lie down to prone."""
+        """Execute braking -> return_stand -> raise/stow arm -> lie down to prone.
+
+        When ``rl_arm_brake=True`` (used for VF3 decoupled closed-loop policies), the RL actor
+        keeps full closed-loop authority over BOTH legs and arm during deceleration (gently
+        raising the closed-loop vertical target by ``brake_lift_z_m`` along IMU up), avoiding
+        the open-loop arm-override observation mismatch that induces roll sway. Legs then hand
+        off to ``STOP_STAND_KP`` while holding the arm steady before raising the arm to staging.
+        """
         self._brake_z0 = None
         self._brake_lift_speed = 0.0
         self._brake_last_rim = None
         self._brake_plane_fn = brake_plane_fn
 
-        # 1. Braking (1.8 s): ramp velocity cmd to 0 while lifting welding rod +110 mm safely off ground
+        # 1. Braking (1.8 s): ramp velocity cmd to 0 smoothly over 1.1 s, then hold 0.0.
         self.phase = 'braking_init'
+        self._stand_sway_damping = False
         self.kp, self.kd = POLICY_KP.copy(), POLICY_KD.copy()
         arm_ref = last_target19[VE1_ARM_IDX].copy()
         base_v0 = np.asarray(last_base_cmd, dtype=np.float64).copy()
         brake_steps = int(round(1.8 / 0.02))
-        print('[VE1 LIFECYCLE] -> braking (decelerating + lifting rod +110 mm)', flush=True)
+        q_eq_hist: list[np.ndarray] = []
+        tau_eq_hist: list[np.ndarray] = []
+        if rl_arm_brake:
+            print(
+                f'[VE1 LIFECYCLE] -> braking (RL closed-loop decel + gentle +{brake_lift_z_m*1000:.0f} mm lift)',
+                flush=True,
+            )
+        else:
+            print('[VE1 LIFECYCLE] -> braking (decelerating + lifting rod +110 mm)', flush=True)
         for i in range(1, brake_steps + 1):
             elapsed = i * 0.02
             if elapsed >= 0.30:
                 self.phase = 'braking'
             v_scale = max(0.0, 1.0 - elapsed / 1.10)
             cmd_b = base_v0 * (v_scale * v_scale * (3.0 - 2.0 * v_scale))
-            goal = brake_actor_fn(cmd_b)
-            arm_ref = self._brake_lift_arm(elapsed, arm_ref)
-            goal[VE1_ARM_IDX] = arm_ref
+            if rl_arm_brake:
+                u_lift = min(1.0, elapsed / 1.10)
+                lift_z = float(brake_lift_z_m) * (u_lift * u_lift * (3.0 - 2.0 * u_lift))
+                goal = brake_actor_fn(cmd_b, lift_z)
+            else:
+                goal = brake_actor_fn(cmd_b)
+                arm_ref = self._brake_lift_arm(elapsed, arm_ref)
+                goal[VE1_ARM_IDX] = arm_ref
             self.target = goal
             upd = sample_motion_fn if (brake_plane_fn is not None and brake_plane_fn() is not None) else None
             self.step_50hz(self.target, policy_legs=True, arm_grav_weight=0.0, after_step=upd)
+            if rl_arm_brake and elapsed >= 1.40:
+                s_eq = self.adapter.read_proprioception(self.d)
+                q_eq_hist.append(s_eq['q'][VE1_LEG_IDX].copy())
+                tau_eq_hist.append(
+                    self.d.ctrl[self.adapter.actuator_ids19[VE1_LEG_IDX]].copy()
+                    + POLICY_KD[VE1_LEG_IDX] * s_eq['qd'][VE1_LEG_IDX]
+                )
 
-        # 1b. Wait briefly (typically 0.04-0.5 s, up to 1.6 s) for a quiet, balanced 4-foot stance
-        # using real FootLoadSensors + encoders + IMU gyro (zero privileged info): ensures total load
-        # is near static body weight (720..1050 N, not a mid-jump launch peak) and leg velocity is calm.
+        # 1b. Wait briefly (typically 0.02-0.4 s, up to 1.6 s) for a quiet, balanced 4-foot stance
+        # using real FootLoadSensors + encoders + IMU gyro (zero privileged info).
         for j in range(1, 81):
             loads = self.loads.read(self.d)
             sensor_b = self.adapter.read_proprioception(self.d)
@@ -565,54 +613,94 @@ class VE1Lifecycle:
             leg_qd_max = float(np.max(np.abs(sensor_b['qd'][VE1_LEG_IDX])))
             gyro_norm = float(np.linalg.norm(sensor_b['gyro_b']))
             if j <= 45:
+                qd_lim = 0.40 if rl_arm_brake else 0.70
+                gyro_lim = 0.20 if rl_arm_brake else 0.25
                 quiet_4foot = (
                     bool(np.all(loads > 80.0))
                     and 720.0 <= total_load <= 1050.0
-                    and leg_qd_max < 0.70
-                    and gyro_norm < 0.25
+                    and leg_qd_max < qd_lim
+                    and gyro_norm < gyro_lim
                 )
             elif j <= 65:
                 quiet_4foot = bool(np.all(loads > 40.0)) and gyro_norm < 0.35
             else:
-                # Fallback for brisk-trot policies: still prefer a 4-foot contact instant
-                # rather than exiting mid-flight at j == 80.
                 quiet_4foot = bool(np.all(loads > 10.0)) and gyro_norm < 0.55
             if quiet_4foot:
                 break
-            goal = brake_actor_fn(np.zeros(3, dtype=np.float64))
-            goal[VE1_ARM_IDX] = arm_ref
+            if rl_arm_brake:
+                goal = brake_actor_fn(np.zeros(3, dtype=np.float64), float(brake_lift_z_m))
+            else:
+                goal = brake_actor_fn(np.zeros(3, dtype=np.float64))
+                goal[VE1_ARM_IDX] = arm_ref
             self.target = goal
             self.step_50hz(self.target, policy_legs=True, arm_grav_weight=0.0)
+            if rl_arm_brake:
+                s_eq = self.adapter.read_proprioception(self.d)
+                q_eq_hist.append(s_eq['q'][VE1_LEG_IDX].copy())
+                tau_eq_hist.append(
+                    self.d.ctrl[self.adapter.actuator_ids19[VE1_LEG_IDX]].copy()
+                    + POLICY_KD[VE1_LEG_IDX] * s_eq['qd'][VE1_LEG_IDX]
+                )
 
-        if self.last_floor < 0.030:
-            raise RuntimeError(f'braking: insufficient rod floor clearance ({self.last_floor*1000:.1f} mm < 30 mm)')
+        min_brake_floor = 0.015 if rl_arm_brake else 0.030
+        if self.last_floor < min_brake_floor:
+            raise RuntimeError(
+                f'braking: insufficient rod floor clearance ({self.last_floor*1000:.1f} mm < {min_brake_floor*1000:.0f} mm)'
+            )
 
-        # 2. Return to damped standing PD: torque-continuous handoff that decays dynamic RL trot
-        # push-off bias smoothly to zero while planting all 4 legs onto symmetric VE1_STAND_STAGE_Q19
-        # and raising the rod to staging height so CoM shifts forward cleanly while braking.
+        # 2. Return to damped standing PD:
+        # In rl_arm_brake mode, hold the time-averaged 4-foot static equilibrium posture & support
+        # torque (last 0.4 s of calm RL standing) + low-pass common-mode sway damping so the 80 kg
+        # chassis never drops or excites the 0.77 Hz rigid-body fore-aft rocking oscillation.
         self.phase = 'return_stand'
         sensor = self.adapter.read_proprioception(self.d)
         legs = VE1_LEG_IDX
-        stop_q = sensor['q'][legs].copy()
-        stop_bias0 = self.d.ctrl[self.adapter.actuator_ids19[legs]].copy() + POLICY_KD[legs] * sensor['qd'][legs]
         arm_start = self.target[VE1_ARM_IDX].copy()
-        ret_steps = int(round(1.20 / 0.02))
+        if rl_arm_brake and len(q_eq_hist) >= 5:
+            stop_q = np.mean(q_eq_hist[-20:], axis=0)
+            stop_bias0 = np.mean(tau_eq_hist[-20:], axis=0)
+            self._sway_qd_lpf[:] = 0.0
+            self._stand_sway_damping = True
+        else:
+            stop_q = sensor['q'][legs].copy()
+            stop_bias0 = self.d.ctrl[self.adapter.actuator_ids19[legs]].copy() + POLICY_KD[legs] * sensor['qd'][legs]
+            self._stand_sway_damping = False
+        ret_dur = 1.00 if rl_arm_brake else 1.20
+        ret_steps = int(round(ret_dur / 0.02))
         print('[VE1 LIFECYCLE] -> return_stand (damped torque-continuous handoff to symmetric stand)', flush=True)
         for i in range(1, ret_steps + 1):
             u = i / ret_steps
             self.kp = smooth_blend(POLICY_KP, STOP_STAND_KP, u)
             self.kd = smooth_blend(POLICY_KD, STOP_STAND_KD, u)
-            q_nom = smooth_blend(stop_q, VE1_STAND_STAGE_Q19[legs], u)
-            bias = smooth_blend(stop_bias0, np.zeros_like(stop_bias0), u)
-            self.target[legs] = q_nom + bias / self.kp[legs]
-            self.target[VE1_ARM_IDX] = smooth_blend(arm_start, VE1_ARM_STAGE_Q7, u)
-            self.step_50hz(self.target, policy_legs=False, arm_grav_weight=0.8 * u)
-        self._wait_settle('return_stand_settle', hold_s=0.25, timeout_s=2.0, arm_grav_weight=0.8)
+            if rl_arm_brake:
+                q_nom = stop_q
+                bias = stop_bias0
+                self.target[legs] = q_nom + bias / self.kp[legs]
+                self.target[VE1_ARM_IDX] = arm_start
+                gw = 0.0
+            else:
+                q_nom = smooth_blend(stop_q, VE1_STAND_STAGE_Q19[legs], u)
+                bias = smooth_blend(stop_bias0, np.zeros_like(stop_bias0), u)
+                self.target[legs] = q_nom + bias / self.kp[legs]
+                self.target[VE1_ARM_IDX] = smooth_blend(arm_start, VE1_ARM_STAGE_Q7, u)
+                gw = 0.8 * u
+            self.step_50hz(self.target, policy_legs=False, arm_grav_weight=gw)
+        self._wait_settle('return_stand_settle', hold_s=0.25, timeout_s=2.0, arm_grav_weight=(0.0 if rl_arm_brake else 0.8))
 
-        # 3. Ensure arm is at staging pose -> horizontally stow over chassis -> settle
-        self._move_smooth('arm_raise_stage', VE1_STAND_STAGE_Q19, 0.6, end_kp=STOP_STAND_KP, end_kd=STOP_STAND_KD, arm_grav_start=0.8, arm_grav_end=0.8)
-        self._move_smooth('arm_stow', VE1_STAND_STOWED_Q19, 2.6, end_kp=STOP_STAND_KP, end_kd=STOP_STAND_KD, arm_grav_start=0.8, arm_grav_end=1.0)
-        self._wait_settle('arm_stow_settle', hold_s=0.25, timeout_s=2.0, arm_grav_weight=1.0)
+        # 3. Raise arm to staging pose -> horizontally stow over chassis -> settle
+        if rl_arm_brake:
+            stand_stage_hold = self.target.copy()
+            stand_stage_hold[VE1_ARM_IDX] = VE1_ARM_STAGE_Q7
+            stand_stowed_hold = self.target.copy()
+            stand_stowed_hold[VE1_ARM_IDX] = VE1_ARM_STOWED_Q7
+            self._move_smooth('arm_raise_stage', stand_stage_hold, 1.2, end_kp=STOP_STAND_KP, end_kd=STOP_STAND_KD, arm_grav_start=0.0, arm_grav_end=0.8)
+            self._move_smooth('arm_stow', stand_stowed_hold, 2.6, end_kp=STOP_STAND_KP, end_kd=STOP_STAND_KD, arm_grav_start=0.8, arm_grav_end=1.0)
+            self._wait_settle('arm_stow_settle', hold_s=0.25, timeout_s=2.0, arm_grav_weight=1.0)
+            self._stand_sway_damping = False
+        else:
+            self._move_smooth('arm_raise_stage', VE1_STAND_STAGE_Q19, 0.6, end_kp=STOP_STAND_KP, end_kd=STOP_STAND_KD, arm_grav_start=0.8, arm_grav_end=0.8)
+            self._move_smooth('arm_stow', VE1_STAND_STOWED_Q19, 2.6, end_kp=STOP_STAND_KP, end_kd=STOP_STAND_KD, arm_grav_start=0.8, arm_grav_end=1.0)
+            self._wait_settle('arm_stow_settle', hold_s=0.25, timeout_s=2.0, arm_grav_weight=1.0)
 
         # 4. Lie down smoothly with higher support stiffness during crouch (eliminates lowering roll)
         self._move_smooth('lowering_pre', VE1_PRE_STAND_Q19, 2.5, end_kp=LOWER_KP, end_kd=LOWER_KD, arm_grav_start=1.0, arm_grav_end=1.0)

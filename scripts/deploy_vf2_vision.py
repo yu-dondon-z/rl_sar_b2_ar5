@@ -110,6 +110,10 @@ def parse_args(argv=None) -> argparse.Namespace:
         '--eval-bias-y-m', type=float, default=0.0,
         help='Evaluation-only unmodeled lateral tip bias in base_link (m), e.g. 0.04 to verify PI integral cancellation.',
     )
+    parser.add_argument(
+        '--start-hold-s', type=float, default=None,
+        help='Zero-speed RL settling duration before startup ramp (default 0.35 s for VF3 track_stop, 0.0 s otherwise).',
+    )
     parser.add_argument('--warmup-timeout', type=float, default=45.0)
     parser.add_argument('--output-root', type=Path, default=ROOT / 'outputs/vf2_vision')
     parser.add_argument(
@@ -637,10 +641,15 @@ def main(argv=None) -> int:
                 vf2_observer.reset()
                 started_wall = time.monotonic()
                 series_tag = ckpt_info.get('series', 'VF2')
+                start_hold_s = (
+                    float(args.start_hold_s)
+                    if args.start_hold_s is not None
+                    else (0.35 if ckpt_info.get('stage_key') == 'track_stop' else 0.0)
+                )
                 print(
                     f'[{series_tag} VISION] First measured front/rear pair accepted (mode={args.vision_mode}, '
-                    f'clearance={args.working_clearance_m*1000:.1f}mm, eval_bias_y={args.eval_bias_y_m*1000:+.1f}mm); '
-                    f'starting 74-to-19 {series_tag} PI closed-loop actor.',
+                    f'clearance={args.working_clearance_m*1000:.1f}mm, eval_bias_y={args.eval_bias_y_m*1000:+.1f}mm, '
+                    f'start_hold={start_hold_s:.2f}s); starting 74-to-19 {series_tag} PI closed-loop actor.',
                     flush=True,
                 )
                 with gzip.open(output / 'actor_50hz.jsonl.gz', 'wt') as actor_log:
@@ -697,7 +706,7 @@ def main(argv=None) -> int:
                         base_command = np.asarray(visual['base_command_b'], dtype=np.float64)
                         if life is not None:
                             from vd5_mujoco_control import startup_fraction
-                            base_command = base_command * startup_fraction(step * 0.02)
+                            base_command = base_command * startup_fraction(max(0.0, step * 0.02 - start_hold_s))
 
                         tcp_b, _ = ve1_encoder_tcp_pose(sensor['q'][VE1_ARM_INDICES])
                         rear_pts_b = _compensated_rear_points_b(packet, motion, float(data.time))
@@ -868,12 +877,20 @@ def main(argv=None) -> int:
                         )
                     stopped[0] = False
 
-                    def brake_actor(cmd_b):
+                    use_rl_arm_brake = (series_tag == 'VF3')
+
+                    def brake_actor(cmd_b, lift_z_m=0.0):
                         nonlocal previous
                         s_now = adapter.read_proprioception(data)
                         tcp_now_b, _ = ve1_encoder_tcp_pose(s_now['q'][VE1_ARM_INDICES])
+                        brake_target_b = pose[:3].copy()
+                        if lift_z_m > 0.0:
+                            g_vec = np.asarray(s_now['gravity_b'], dtype=np.float64)
+                            g_norm = float(np.linalg.norm(g_vec))
+                            if g_norm > 1e-6:
+                                brake_target_b = brake_target_b + float(lift_z_m) * (-g_vec / g_norm)
                         l_obs, _ = vf2_observer.update(
-                            pose[:3],
+                            brake_target_b,
                             tcp_now_b,
                             s_now['gravity_b'],
                             dt_s=0.02,
@@ -898,6 +915,7 @@ def main(argv=None) -> int:
                         brake_actor,
                         brake_plane_fn=brake_plane,
                         sample_motion_fn=(sample_parked_motion if brake_plane is not None else None),
+                        rl_arm_brake=use_rl_arm_brake,
                     )
     except LifecycleInterrupted:
         reason = 'interrupted_or_viewer_closed'

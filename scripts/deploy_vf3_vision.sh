@@ -10,6 +10,6 @@ if [[ ! -x "$vf3_vision_python" ]]; then
 fi
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
 "$vf3_vision_python" -c 'import mujoco, torch, cv2, numpy, yaml'
-vf3_default_ckpt="/home/dong/b2_z1_VD2/releases/vf3_split_track_current/model_4250.pt"
+vf3_default_ckpt="/home/dong/b2_z1_VD2/releases/vf3_split_track_stop_current/model_750.pt"
 exec "$vf3_vision_python" -B "$vf3_vision_dir/deploy_vf2_vision.py" \
   --checkpoint "$vf3_default_ckpt" "$@"
