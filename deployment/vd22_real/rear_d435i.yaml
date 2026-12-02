@@ -1,0 +1,16 @@
+calibrated: true
+camera_name: rear_d435i
+serial: ""
+# Optical camera (x right, y down, z forward) -> B2 base (x forward, y left, z up).
+# Calibrated 2026-11-24 from 509 standing level-floor frames (r7f n=203, r7h n=306)
+# against B2 IMU gravity normal (agreement < 0.05 deg between runs):
+# corrects -9.34 deg pitch and -2.22 deg roll offset from the 2026-11-05 estimate
+# while keeping the measured physical translation [-0.434510, 0.0, 0.026751] m
+# (resulting floor height d = 0.547 m matches standing base height 0.549 m within 2 mm).
+calibration_quality: standing_floor_normal_calibrated_20261124
+source: r7f_tpv5fny_and_r7h_tjjtl1ad_509frames
+T_base_camera:
+  - [0.004515286, 0.863848736, -0.503731052, -0.434510000]
+  - [0.999234440, -0.023473313, -0.031297579, 0.000000000]
+  - [-0.038860611, -0.503204098, -0.863293397, 0.026751000]
+  - [0.000000000, 0.000000000, 0.000000000, 1.000000000]

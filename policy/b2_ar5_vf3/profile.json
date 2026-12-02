@@ -1,0 +1,88 @@
+{
+  "series": "VF3",
+  "experiment": "b2_ar5_vf3_split_closed_loop_amp",
+  "actor_architecture": {
+    "class_name": "AMP_SplitLegArmActorCritic",
+    "external_interface": "74 -> 19",
+    "leg_mlp": "66 -> 512 -> 256 -> 128 -> 12 (strictly excludes 8D ee_line_error [3:11])",
+    "arm_mlp": "74 -> 512 -> 256 -> 128 -> 7 (full 74D obs including 8D PI ee_line_error)"
+  },
+  "sim2sim_upgrades": {
+    "terrain_restitution_combine_mode": "max",
+    "foot_restitution_range": [
+      0.0,
+      0.2
+    ],
+    "base_linear_velocity_weight": -24.0,
+    "base_angular_velocity_weight": -1.8,
+    "base_tilt_weight": -4.5,
+    "ve1_base_height_weight": -3.0
+  },
+  "primary_checkpoint": {
+    "file": "model_4250.pt",
+    "iteration": 4250,
+    "sha256": "5f437c47a381daee0eedbb7665de6dee982babaffd38d325302ec61b77c19824",
+    "isaac_sim_200hz": {
+      "hold_lat_mm_p50_p95": [
+        1.3,
+        2.8
+      ],
+      "move_lat_mm_p50_p95": [
+        2.1,
+        5.2
+      ],
+      "seam_lat_mm_p50_p95": [
+        1.5,
+        4.5
+      ],
+      "seam_bias40_lat_mm_p50_p95": [
+        1.6,
+        4.5
+      ],
+      "tool_fz_peak_n": 0.0,
+      "survival": "16/16"
+    },
+    "mujoco_pure_vision_rhanet_20phase": {
+      "k050_tape_y_mm_p50_p95": [
+        3.3,
+        9.1
+      ],
+      "k050_ez_mm_p50_p95": [
+        1.8,
+        6.3
+      ],
+      "k050_base_z_p2p_mm": 15.1,
+      "k050_pitch_p2p_deg": 1.52,
+      "k050_roll_p2p_deg": 2.91,
+      "k100_tape_y_mm_p50_p95": [
+        4.0,
+        11.7
+      ],
+      "k100_ez_mm_p50_p95": [
+        2.2,
+        6.7
+      ],
+      "k100_base_z_p2p_mm": 14.7,
+      "k050_bias40_tape_y_mm_p50_p95": [
+        3.4,
+        9.0
+      ],
+      "k050_bias40_ez_mm_p50_p95": [
+        1.9,
+        6.7
+      ],
+      "k050_bias40_base_z_p2p_mm": 15.0,
+      "tool_fz_peak_n": 0.0
+    }
+  },
+  "alternate_checkpoint": {
+    "file": "model_4000.pt",
+    "iteration": 4000,
+    "sha256": "3067567a36cb6e8f9e8caff7797ab6ec311d737f68e049a1a515c4fbde9fae67",
+    "note": "Ultra-flat chassis variant (MuJoCo RHANet k=0.50 pitch_p2p=0.91 deg, tape_y=3.5/12.5 mm)"
+  },
+  "torchscript": {
+    "policy.pt_sha256": "be587f3d7383046c17a1225537319f3e1a096bb2bb9c09c15130bb0b20ba4044",
+    "policy_iter4000.pt_sha256": "8b899d137f2d00a7394ee83a6e6a676b0ff3981f85e78325f1b445a3d09a2dfb"
+  }
+}

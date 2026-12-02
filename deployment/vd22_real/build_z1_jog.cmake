@@ -1,0 +1,5 @@
+add_executable(vd22_z1_jog native/z1_jog.cpp)
+target_include_directories(vd22_z1_jog PRIVATE thirdparty/z1_sdk/include)
+target_link_libraries(vd22_z1_jog PRIVATE Eigen3::Eigen Threads::Threads "${Z1_LIB}")
+set_target_properties(vd22_z1_jog PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME z1_jog_reference COMMAND vd22_z1_jog --self-test)

@@ -1,0 +1,63 @@
+# VF3 (Unitree B2 + ROKAE AR5 19-DOF) decoupled leg(66->12)/arm(74->7) 74-D PI closed-loop contract.
+b2_ar5_vf3:
+  model_name: "policy.pt"
+  source_checkpoint: "/home/dong/b2_z1_VD2/releases/vf3_split_track_current/model_4250.pt"
+  source_checkpoint_sha256: "5f437c47a381daee0eedbb7665de6dee982babaffd38d325302ec61b77c19824"
+  alternate_model_name: "policy_iter4000.pt"
+  alternate_source_checkpoint: "/home/dong/b2_z1_VD2/releases/vf3_split_track_current/model_4000.pt"
+  alternate_source_checkpoint_sha256: "3067567a36cb6e8f9e8caff7797ab6ec311d737f68e049a1a515c4fbde9fae67"
+  dt: 0.005
+  decimation: 4
+  num_of_dofs: 19
+  num_observations: 74
+  num_actions: 19
+  observations:
+    - velocity_commands_3
+    - ee_line_error_8
+    - base_ang_vel_3
+    - projected_gravity_3
+    - joint_pos_rel_19
+    - joint_vel_rel_19
+    - last_action_19
+  closed_loop_line_obs:
+    frame: "gravity_aligned_yaw_only_H"
+    dim: 8
+    err_scale: 5.0
+    lat_clamp_m: 0.15
+    z_clamp_m: 0.25
+    integral_decay: 0.98
+    integral_clamp_ms: 0.08
+    integral_obs_scale: 10.0
+  joint_names:
+    - FL_hip_joint
+    - FR_hip_joint
+    - RL_hip_joint
+    - RR_hip_joint
+    - joint1
+    - FL_thigh_joint
+    - FR_thigh_joint
+    - RL_thigh_joint
+    - RR_thigh_joint
+    - joint2
+    - FL_calf_joint
+    - FR_calf_joint
+    - RL_calf_joint
+    - RR_calf_joint
+    - joint3
+    - joint4
+    - joint5
+    - joint6
+    - joint7
+  default_dof_pos: [0.1, -0.1, 0.1, -0.1, 0.0, 0.8, 0.8, 1.0, 1.0, -0.2, -1.5, -1.5, -1.5, -1.5, 0.0, 2.02, 0.0, 0.56, 0.0]
+  action_scale: [0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.0, 0.25, 0.0, 0.25, 0.25]
+  locked_redundant_joints: [joint3, joint5]
+  ang_vel_scale: 0.2
+  dof_vel_scale: 0.05
+  clip_obs: 100.0
+  clip_actions: 100.0
+  nominal_speed_mps: 0.20
+  work_distance_m: 0.95
+  default_working_clearance_m: 0.025
+  tcp_parent_body: "ar5_link7"
+  tcp_pos_in_link7_m: [-0.1, 0.0, 0.847]
+  tcp_quat_wxyz_in_link7: [0.7071067811865476, 0.0, -0.7071067811865476, 0.0]

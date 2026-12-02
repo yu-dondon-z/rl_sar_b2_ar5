@@ -1,0 +1,8 @@
+{
+  "runtime_host": "unitree-b2-pc4",
+  "historical_board_ip": "192.168.123.164",
+  "historical_b2_dds_interface": "eth0",
+  "z1_sdk_controller_host": "127.0.0.1",
+  "z1_sdk_controller_port": 8071,
+  "z1_sdk_client_port": 8072
+}

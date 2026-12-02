@@ -1,0 +1,9 @@
+{
+  "description": "Simulation stowed to raised staging pose only; final work approach needs measured geometry",
+  "source": "scripts/vd22_lifecycle.py Lifecycle.prepare",
+  "joint_names": ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"],
+  "waypoints_rad": [[0.0, 0.3, -0.3, 0.0, 0.0, 0.0], [0.0, 1.5, -1.5, 0.55, 0.0, 0.0]],
+  "real_start_measured": false,
+  "hardware_path_approved": false,
+  "final_workpoint_included": false
+}
